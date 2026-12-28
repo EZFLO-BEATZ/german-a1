@@ -1,49 +1,38 @@
 'use strict';
 const NEW_PER_SESSION = 20;
 const INTERVALS = [0, 1, 3, 7, 14, 30, 60]; // days until next review, by Leitner box
-const GROUP_LABELS = { 'Alef-Bet': 'Alef-Bet', Vocab: 'Vocabulary', Phrases: 'Phrases', Grammar: 'Grammar' };
+const GROUP_LABELS = { Vocab: 'Vocabulary' }; // the other groups keep their deck name
 const $app = document.getElementById('app');
 const S = { col: null, decks: null, imported: false, group: +localStorage.getItem('german-a1-group') || 0, session: null, flipped: false };
 
-// ---------- settings (app-prefixed keys: Emerald shares this origin) ----------
+// ---------- settings (app-prefixed keys: other apps share this origin) ----------
 const SET = {
-  niqqud: localStorage.getItem('german-a1-niqqud') !== '0',
-  translit: localStorage.getItem('german-a1-translit') !== '0',
+  colors: localStorage.getItem('german-a1-colors') !== '0',
+  ipa: localStorage.getItem('german-a1-ipa') === '1',
 };
 function setSetting(k, on) {
   SET[k] = on; localStorage.setItem('german-a1-' + k, on ? '1' : '0');
-  document.body.classList.toggle('no-translit', !SET.translit);
+  document.body.classList.toggle('no-colors', !SET.colors);
 }
 
 // ---------- helpers ----------
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-// Hebrew points and cantillation, minus the punctuation in that block (maqaf, paseq, sof pasuq, nun hafukha).
-const MARKS = /[֑-ׇֽֿׁׂׅׄ]/g;
-let SPELL = {}; // {voweled word: usual spelling} where dropping the marks isn't enough (שֻׁלְחָן -> שולחן)
-const HE_WORD = /[א-ת][א-ת\u0591-\u05bd\u05bf-\u05c7]*/g;
-const nq = s => SET.niqqud ? s : s.normalize('NFC').replace(HE_WORD, w => SPELL[w] ?? w).replace(MARKS, '');
-const HE_RUN = /(?:־[\u0591-\u05c7]*)?[א-תיִ-ﭏ][֑-״יִ-ﭏ]*(?:[\s\-־'"׳״]+[א-תיִ-ﭏ][֑-״יִ-ﭏ]*)*/g;
-const HE = t => `<span lang="he" dir="rtl">${esc(nq(String(t)))}</span>`;
-function heText(s) { // plain text -> escaped HTML with every Hebrew run in an RTL span
-  s = String(s); let out = '', i = 0;
-  for (const m of s.matchAll(HE_RUN)) { out += esc(s.slice(i, m.index)) + HE(m[0]); i = m.index + m[0].length; }
-  return out + esc(s.slice(i));
-}
+const DE = t => `<span lang="de">${esc(t ?? '')}</span>`; // plain German text
 const ALLOWED = new Set(['B', 'I', 'U', 'STRONG', 'EM', 'BR', 'SUB', 'SUP', 'SPAN', 'DIV', 'P', 'RUBY', 'RT']);
 const DROPPED = new Set(['SCRIPT', 'STYLE', 'TEMPLATE']);
 function parse(html) { const t = document.createElement('template'); t.innerHTML = html; return t.content; }
-function sanitize(html) { // keep simple formatting tags only, no attributes; Hebrew runs become RTL spans
+function sanitize(html, iTag = '<i>') { // keep simple formatting tags only, no attributes
   const walk = node => [...node.childNodes].map(n => {
-    if (n.nodeType === 3) return heText(n.textContent);
+    if (n.nodeType === 3) return esc(n.textContent);
     if (n.nodeType !== 1 || DROPPED.has(n.tagName)) return '';
     const t = n.tagName.toLowerCase();
     if (!ALLOWED.has(n.tagName)) return walk(n);
-    return t === 'br' ? '<br>' : `<${t}>${walk(n)}</${t}>`;
+    return t === 'br' ? '<br>' : `${t === 'i' ? iTag : `<${t}>`}${walk(n)}</${t}>`;
   }).join('');
   return walk(parse(html));
 }
-const plain = html => parse(html).textContent.trim();
-const heField = html => `<span lang="he" dir="rtl">${sanitize(html ?? '')}</span>`; // a field that is all Hebrew
+const mixed = html => sanitize(html ?? '', '<i lang="de">'); // English that quotes German: the German is in <i>
+const plain = html => parse(String(html ?? '').replace(/<br\s*\/?>/gi, ' ')).textContent.trim();
 const json = (s, fallback) => { try { return JSON.parse(s || 'null') ?? fallback; } catch { return fallback; } };
 const today = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 6e4) / 864e5);
 let ANIM = new Set(); // English words that have an animation in anim/<word>.svg
@@ -52,7 +41,7 @@ let ANIM = new Set(); // English words that have an animation in anim/<word>.svg
 let AUDIO = new Set();
 const CLIP = /^[\w.-]+\.(m4a|mp3|aac|ogg|opus|wav)$/;
 const hasClip = f => CLIP.test(f) && AUDIO.has(f);
-const sayBtn = file => { file = plain(String(file ?? '')); return hasClip(file) ? `<button class="say" data-audio="${esc(file)}" aria-label="Play audio">🔊</button>` : ''; };
+const sayBtn = file => { file = plain(file); return hasClip(file) ? `<button class="say" data-audio="${esc(file)}" aria-label="Play audio">🔊</button>` : ''; };
 let player = null;
 function play(file) {
   if (!hasClip(file)) return;
@@ -107,76 +96,102 @@ function useCollection(col, imported) {
 
 // ---------- card rendering ----------
 const block = (label, body, cls = '') => `<div class="block ${cls}"><div class="label">${label}</div>${body}</div>`;
-const trLine = (s, cls = '') => s ? `<div class="translit ${cls}">${esc(plain(s))}</div>` : '';
-const formHtml = x => x && typeof x === 'object'
-  ? `<span class="form">${HE(x.he ?? '')}${x.translit ? `<span class="translit">${esc(x.translit)}</span>` : ''}</span>` : '';
-const example = (he, tr, en, audio) => plain(he ?? '') ? block('Example',
-  `<p class="he-line">${heField(he)}${sayBtn(audio)}</p>${trLine(tr)}<p class="en">${sanitize(en ?? '')}</p>`) : '';
+const deField = html => DE(plain(html)); // a card field that is all German
+const ipa = s => plain(s) ? `<span class="ipa">[${esc(plain(s))}]</span>` : '';
+const example = (de, en, audio) => plain(de) ? block('Example',
+  `<p class="de-line">${deField(de)}${sayBtn(audio)}</p><p class="en">${esc(plain(en))}</p>`) : '';
+const fact = (label, body) => `<div class="fact"><span class="label">${label}</span><span>${body}</span></div>`;
+const fit = text => `style="--n:${text.length}"`; // lets the CSS shrink a long word to the card's width
+const longest = text => text.split(/[\s-]+/).reduce((a, w) => w.length > a.length ? w : a, '');
 
-const PRESENT = [[['masc.', 'ms'], ['masc.', 'mp']], [['fem.', 'fs'], ['fem.', 'fp']]];
-const PAST = [[['I', '1s'], ['we', '1p']], [['you m.', '2ms'], ['you m.', '2mp']], [['you f.', '2fs'], ['you f.', '2fp']],
-  [['he', '3ms'], ['they', '3p', 2]], [['she', '3fs']]];
-function conjTable(title, layout, data) {
-  if (!data || typeof data !== 'object') return '';
-  const cell = ([who, k, span]) => `<td${span ? ` rowspan="${span}"` : ''}><span class="who">${who}</span>${formHtml(data[k]) || '–'}</td>`;
-  return `<table class="conj"><caption>${title}</caption><thead><tr><th>Singular</th><th>Plural</th></tr></thead><tbody>`
-    + layout.map(r => `<tr>${r.map(cell).join('')}</tr>`).join('') + '</tbody></table>';
+const GENDERS = { 'm.': 'm', 'f.': 'f', 'n.': 'n' }; // colour class; plural-only nouns keep the text colour
+const artHtml = (art, gender) => art ? `<span class="g-${GENDERS[gender] ?? 'pl'}">${esc(art)}</span> ` : '';
+const PERSONS = [[['ich', 'ich'], ['wir', 'wir']], [['du', 'du'], ['ihr', 'ihr']], [['er', 'er/sie/es'], ['sie', 'sie/Sie']]];
+function conjTable(title, forms, { changed = [], prefix = '' } = {}) {
+  if (!forms || !Object.keys(forms).length) return '';
+  const cell = ([k, who]) => {
+    if (!forms[k]) return '<td>–</td>';
+    let form = esc(forms[k]);
+    if (prefix && form.endsWith(' ' + esc(prefix))) form = `${form.slice(0, -esc(prefix).length)}<span class="prefix">${esc(prefix)}</span>`;
+    if (changed.includes(k)) form = `<b>${form}</b>`;
+    return `<td><span class="who" lang="de">${k === 'er' && !forms.ich ? 'es' : who}</span><span lang="de">${form}</span></td>`; // no ich: es regnet
+  };
+  const rows = PERSONS.filter(r => r.some(([k]) => forms[k])), cols = [0, 1].filter(i => rows.some(r => forms[r[i][0]]));
+  return `<table class="conj"><caption>${title}</caption><thead><tr>${cols.map(i => `<th>${['Singular', 'Plural'][i]}</th>`).join('')}</tr></thead><tbody>`
+    + rows.map(r => `<tr>${cols.map(i => cell(r[i])).join('')}</tr>`).join('') + '</tbody></table>';
+}
+function wordHtml(c) { // article + word, with a separable prefix marked
+  const word = plain(c.f.German), prefix = json(c.f.VerbTable, {}).prefix || '';
+  return `<span lang="de">${artHtml(plain(c.f.Article), plain(c.f.Gender))}`
+    + (prefix && word.startsWith(prefix) ? `<span class="prefix">${esc(prefix)}</span>${esc(word.slice(prefix.length))}` : esc(word)) + '</span>';
+}
+function formsHtml(forms) {
+  let out = '';
+  if (forms.plural != null) out += fact('Plural', forms.plural ? DE(forms.plural) : '<span class="none">no plural</span>');
+  if (forms.feminine) out += fact('Feminine', `<span lang="de">${esc(forms.feminine).replace(/^die /, artHtml('die', 'f.'))}</span>`);
+  if (forms.comparative) out += fact('Comparative', DE(forms.comparative));
+  return out;
+}
+function verbHtml(v) {
+  const p = v.perfekt;
+  return '<div class="tables">' + conjTable('Present', v.present, v) + conjTable('Past (Präteritum)', v.past)
+    + (p?.participle ? `<details class="past"><summary>Perfekt (past tense)</summary><p class="de-line">${DE(`${v.present?.ich ? 'er' : 'es'} ${p.aux} ${p.participle}`)}</p></details>` : '') + '</div>';
 }
 
 function renderCard(c, flipped) {
-  const f = n => sanitize(c.f[n] ?? '');
-  const has = n => plain(c.f[n] ?? '') !== '';
+  const text = n => esc(plain(c.f[n]));
+  const has = n => plain(c.f[n]) !== '';
   if (c.kind === 'letter') {
-    const front = `<div class="glyph">${heField(c.f.Letter)}</div>`;
+    const front = `<div class="glyph" ${fit(plain(c.f.Letter))}>${deField(c.f.Letter)}</div>`;
     if (!flipped) return front;
-    const fact = (label, n, he) => has(n) ? `<div class="fact"><span class="label">${label}</span><span${he ? ' class="final"' : ''}>${he ? heField(c.f[n]) : f(n)}</span></div>` : '';
-    const ex = json(c.f.Examples, []);
-    return front + `<div class="meta name-line">${heField(c.f.Name)}${trLine(c.f.NameTranslit, 'phon')}${sayBtn(c.f.Audio)}</div><hr>`
-      + `<div class="sound">${f('Sound')}</div>`
-      + `<div class="facts">${fact('Final form', 'FinalForm', true)}${fact('Dagesh', 'Dagesh')}${fact('Look-alikes', 'Lookalikes')}</div>`
-      + (Array.isArray(ex) && ex.length ? block('Examples', `<ul class="examples">${ex.map(x => `<li><span class="ex-he">${HE(x.he ?? '')}${sayBtn(x.audio)}</span>`
-        + `${x.translit ? `<span class="translit">${esc(x.translit)}</span>` : ''}<span class="ex-en">${esc(x.en ?? '')}</span></li>`).join('')}</ul>`) : '');
+    const ex = json(c.f.Examples, []), pairs = json(c.f.Pairs, []);
+    const side = (de, en, audio) => `<div>${DE(de)}${sayBtn(audio)}<small>${esc(en ?? '')}</small></div>`;
+    return front + `<div class="meta name-line">${has('Name') ? deField(c.f.Name) : ''}${ipa(c.f.IPA)}${sayBtn(c.f.Audio)}</div><hr>`
+      + `<div class="sound">${text('Sound')}</div>`
+      + (has('Rule') ? `<div class="expl">${mixed(c.f.Rule)}</div>` : '')
+      + (ex.length ? block('Examples', `<ul class="examples">${ex.map(x => `<li><span class="ex-de">${DE(x.de)}${sayBtn(x.audio)}${ipa(x.ipa)}</span>`
+        + `<span class="ex-en">${esc(x.en ?? '')}</span></li>`).join('')}</ul>`) : '')
+      + (pairs.length ? block('Hear the difference', pairs.map(x => `<div class="pair">${side(x.a, x.en_a, x.audio_a)}${side(x.b, x.en_b, x.audio_b)}</div>`).join('')) : '');
   }
   if (c.kind === 'vocab') {
-    const front = `<div class="word">${heField(c.f.Hebrew)}</div>${trLine(c.f.Translit, 'phon')}`
-      + `<div class="meta">${sayBtn(c.f.Audio)}${has('POS') ? `<span class="pos">${f('POS')}</span>` : ''}${has('Gender') ? `<span class="lvl">${f('Gender')}</span>` : ''}</div>`;
+    const front = `<div class="word" ${fit(longest(plain(c.f.German)))}>${wordHtml(c)}</div>${SET.ipa && has('IPA') ? `<div class="phon">${ipa(c.f.IPA)}</div>` : ''}`
+      + `<div class="meta">${sayBtn(c.f.Audio)}${has('POS') ? `<span class="pos">${text('POS')}</span>` : ''}${has('Gender') ? `<span class="badge g-${GENDERS[plain(c.f.Gender)] ?? 'pl'}">${text('Gender')}</span>` : ''}</div>`;
     if (!flipped) return front;
-    const en = plain(c.f.English ?? '').toLowerCase(), forms = json(c.f.Forms, {}), table = json(c.f.VerbTable, null);
-    const formRows = Object.entries(forms && typeof forms === 'object' ? forms : {}).map(([k, x]) => `<div class="fact"><span class="label">${esc(k)}</span>${formHtml(x)}</div>`).join('');
-    const rootLine = has('Root') || has('Binyan')
-      ? `<div class="fact"><span class="label">Root</span><span>${has('Root') ? heField(c.f.Root) : ''}${has('Binyan') ? ` <span class="binyan">${f('Binyan')}</span>` : ''}</span></div>` : '';
+    const en = plain(c.f.English).toLowerCase(), forms = formsHtml(json(c.f.Forms, {})), verb = json(c.f.VerbTable, null);
     return front + '<hr>' + (ANIM.has(en) ? `<img class="anim" src="anim/${encodeURIComponent(en)}.svg" alt="">` : '')
-      + `<div class="gloss">${f('English')}</div>`
-      + (formRows || rootLine ? `<div class="facts">${formRows}${rootLine}</div>` : '')
-      + (table ? `<div class="tables">${table.present ? conjTable('Present', PRESENT, table.present) : ''}${table.past ? `<details class="past"${table.present ? '' : ' open'}><summary>Past tense</summary>${conjTable('Past', PAST, table.past)}</details>` : ''}</div>` : '')
-      + example(c.f.ExampleHE, c.f.ExampleTranslit, c.f.ExampleEN, c.f.ExampleAudio);
+      + `<div class="gloss">${text('English')}</div>`
+      + (forms ? `<div class="facts">${forms}</div>` : '')
+      + (verb ? verbHtml(verb) : '')
+      + example(c.f.ExampleDE, c.f.ExampleEN, c.f.ExampleAudio);
   }
   if (c.kind === 'phrase') {
-    const front = `<div class="word phrase">${heField(c.f.Phrase)}</div>${trLine(c.f.Translit, 'phon')}<div class="meta">${sayBtn(c.f.Audio)}</div>`;
+    const reg = plain(c.f.Register);
+    const front = `<div class="word phrase" ${fit(longest(plain(c.f.Phrase)))}>${deField(c.f.Phrase)}</div>`
+      + `<div class="meta">${sayBtn(c.f.Audio)}${reg === 'du' || reg === 'Sie' ? `<span class="badge" lang="de">${reg}</span>` : ''}</div>`;
     if (!flipped) return front;
-    return front + `<hr><div class="gloss">${f('English')}</div>`
-      + (has('Literal') ? block('Literally', `<p>${f('Literal')}</p>`) : '')
-      + (has('Usage') ? block('When to use it', `<p>${f('Usage')}</p>`) : '');
+    return front + `<hr><div class="gloss">${text('English')}</div>`
+      + (has('Literal') ? block('Literally', `<p>${text('Literal')}</p>`) : '')
+      + (has('Usage') ? block('When to use it', `<p>${mixed(c.f.Usage)}</p>`) : '');
   }
   if (c.kind === 'grammar') {
     const n = practiceOf(c).length;
-    const front = `<div class="structure">${f('Structure')}</div>`
+    const front = `<div class="structure">${mixed(c.f.Structure)}</div>`
       + (n ? `<a class="btn practice" href="#practice/${locate(c)}">✏️ Practice · ${n} questions</a>` : '');
     if (!flipped) return front;
     const t = tableFor(c);
-    return front + `<hr><div class="expl">${f('Explanation')}</div>`
+    return front + `<hr><div class="expl">${mixed(c.f.Explanation)}</div>`
       + (t ? `<a class="btn practice see-table" href="#tables/${t.id}">📋 See table · ${esc(t.title)}</a>` : '')
-      + example(c.f.ExampleHE, c.f.ExampleTranslit, c.f.ExampleEN, c.f.Audio);
+      + example(c.f.ExampleDE, c.f.ExampleEN, c.f.Audio);
   }
   const [first, ...rest] = c.f._order;
-  const front = `<div class="word">${f(first)}</div>`;
+  const front = `<div class="word">${sanitize(c.f[first] ?? '')}</div>`;
   if (!flipped) return front;
-  return front + '<hr>' + rest.filter(n => plain(c.f[n] ?? '')).map(n => block(esc(n), `<p>${f(n)}</p>`)).join('');
+  return front + '<hr>' + rest.filter(has).map(n => block(esc(n), `<p>${sanitize(c.f[n])}</p>`)).join('');
 }
-const FRONT = { letter: 'Letter', vocab: 'Hebrew', phrase: 'Phrase', grammar: 'Structure' };
-const BACK = { letter: 'NameTranslit', vocab: 'English', phrase: 'English', grammar: 'Explanation' };
-const frontText = c => plain(c.f[FRONT[c.kind] ?? c.f._order[0]] ?? '');
-const backText = c => plain(c.f[BACK[c.kind] ?? c.f._order[1]] ?? '');
+const BACK = { letter: 'Sound', vocab: 'English', phrase: 'English', grammar: 'Explanation' };
+const frontHtml = c => c.kind === 'vocab' ? wordHtml(c) : c.kind === 'grammar' ? mixed(c.f.Structure)
+  : c.kind === 'generic' ? esc(plain(c.f[c.f._order[0]])) : deField(c.f[c.kind === 'letter' ? 'Letter' : 'Phrase']);
+const backText = c => plain(c.f[BACK[c.kind] ?? c.f._order[1]]);
 
 // ---------- practice ----------
 let TOPICS = {}; // deck id -> practice topics for a vocabulary unit, from practice/vocab.json
@@ -189,6 +204,7 @@ function locate(c) { // "deckId/index" for a card, for the practice route
   return '';
 }
 const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const sentence = (tiles, end) => { const t = tiles.join(' ') + (end ?? ''); return t.charAt(0).toUpperCase() + t.slice(1); }; // tiles are lower-case
 // set: { questions, title (HTML), back (label of the button that leaves the results) }
 function practiceView(set) {
   const qs = shuffle(set.questions.map((q, i) => ({ ...q, _i: i }))).map(q => q.type === 'order'
@@ -208,40 +224,38 @@ function practiceView(set) {
       $app.querySelector('#back').onclick = close;
     } else {
       const fbFor = k => q.opts.find(x => x.k === k)?.fb ?? '';
-      const after = (q.translit ? `<p class="translit">${esc(q.translit)}</p>` : '');
       let body = '', foot = '';
       if (q.type === 'order') {
-        const tile = (x, where) => `<button class="tile" data-${where}="${x.k}">${HE(x.t)}</button>`;
-        body = `<p class="prompt">${heText(q.en ?? '')}</p><div class="line ${P.done ? (P.right ? 'right' : 'wrong') : ''}" dir="rtl">`
-          + `${q.placed.map(x => tile(x, 'out')).join('') || '<span class="hint" dir="ltr">Tap the words in order</span>'}<span class="end">${esc(q.end ?? '')}</span></div>`
-          + `<div class="pool" dir="rtl">${q.pool.map(x => tile(x, 'in')).join('')}</div>`;
+        const main = q.tiles.join(' '), given = q.placed.map(x => x.t).join(' ');
+        const tile = (x, where, first) => `<button class="tile" data-${where}="${x.k}">${DE(P.done && P.right && first ? sentence([x.t]) : x.t)}</button>`;
+        body = `<p class="prompt">${esc(q.en ?? '')}</p><div class="line ${P.done ? (P.right ? 'right' : 'wrong') : ''}">`
+          + `${q.placed.map((x, i) => tile(x, 'out', !i)).join('') || '<span class="hint">Tap the words in order</span>'}<span class="end">${esc(q.end ?? '')}</span></div>`
+          + `<div class="pool">${q.pool.map(x => tile(x, 'in')).join('')}</div>`;
         if (P.done) {
-          body += `<div class="feedback ${P.right ? 'right' : 'wrong'}">${P.right ? '✓ Correct' : '✗ The answer is'}`
-            + `<p class="he-line">${HE(q.tiles.join(' ') + (q.end ?? ''))}${sayBtn(q.audio)}</p>${after}<p>${heText(q.explain ?? '')}</p></div>`;
+          body += `<div class="feedback ${P.right ? 'right' : 'wrong'}">${!P.right ? '✗ The answer is' : given === main ? '✓ Correct' : '✓ Correct. You can also say'}`
+            + `<p class="de-line">${DE(sentence(q.tiles, q.end))}${sayBtn(q.audio)}</p><p>${mixed(q.explain)}</p></div>`;
         } else foot = `<button class="btn primary" id="check" ${q.pool.length ? 'disabled' : ''}>Check</button>`;
       } else {
-        const he = q.type === 'gap' || q.type === 'reply'; // the options are Hebrew
-        const opt = x => he ? HE(x.o) : q.type === 'read' ? `<span class="opt-tr">${esc(x.o)}</span>` : heText(x.o);
-        if (q.type === 'read') {
-          body = `<p class="prompt">How do you read it?</p><p class="read-word">${HE(q.word ?? '')}${P.done ? sayBtn(q.audio) : ''}</p>`;
-        } else if (q.type === 'listen') { // the words stay hidden until answered, unless there is no clip to play
-          const heard = `<p class="sent he-line" dir="rtl">${HE(q.sentence)}${sayBtn(q.audio)}</p>`;
-          body = (P.done ? heard + after : hasClip(q.audio) ? `<button class="listen" data-audio="${esc(q.audio)}" aria-label="Play audio">🔊</button>` : heard)
-            + `<p class="prompt">${heText(q.question ?? '')}</p>`;
+        const german = q.type === 'gap' || q.type === 'reply'; // the options are German
+        const opt = x => german ? DE(x.o) : mixed(x.o);
+        if (q.type === 'listen') { // the words stay hidden until answered, unless there is no clip to play
+          const heard = `<p class="sent">${DE(q.sentence)}${sayBtn(q.audio)}</p>`;
+          body = (P.done ? heard : hasClip(q.audio) ? `<button class="listen" data-audio="${esc(q.audio)}" aria-label="Play audio">🔊</button>` : heard)
+            + `<p class="prompt">${mixed(q.question)}</p>`;
         } else if (q.type === 'reply') {
-          body = `<p class="prompt">${heText(q.prompt ?? '')}</p>` + (q.line ? `<p class="sent he-line" dir="rtl">${HE(q.line)}${sayBtn(q.lineAudio)}</p>` : '');
+          body = `<p class="prompt">${mixed(q.prompt)}</p>` + (q.line ? `<p class="sent">${DE(q.line)}${sayBtn(q.lineAudio)}</p>` : '');
         } else if (q.type === 'meaning') {
-          body = `<p class="sent he-line" dir="rtl">${HE(q.sentence)}${sayBtn(q.audio)}</p>${after}<p class="prompt">${heText(q.question ?? '')}</p>`;
+          body = `<p class="sent">${DE(q.sentence)}${sayBtn(q.audio)}</p><p class="prompt">${mixed(q.question)}</p>`;
         } else {
           const [pre, post = ''] = String(q.sentence).split('___');
-          const gap = P.done ? `<b>${esc(nq(q.options[q.answer]))}</b>` : '<span class="blank">_____</span>';
-          body = `<p class="prompt">${heText(q.prompt ?? 'Choose the right word')}</p><p class="sent he-line" dir="rtl"><span lang="he" dir="rtl">${esc(nq(pre))}${gap}${esc(nq(post))}</span>${P.done ? sayBtn(q.audio) : ''}</p>`;
+          const gap = P.done ? `<b>${esc(q.options[q.answer])}</b>` : '<span class="blank">_____</span>';
+          body = `<p class="prompt">${mixed(q.prompt ?? 'Choose the right word')}</p><p class="sent"><span lang="de">${esc(pre)}${gap}${esc(post)}</span>${P.done ? sayBtn(q.audio) : ''}</p>`;
         }
-        body += `<div class="opts">${q.opts.map(x => `<button class="opt ${P.done ? (x.k === q.answer ? 'right' : x.k === P.pick ? 'wrong' : 'dim') : ''}" data-k="${x.k}" ${he ? 'dir="rtl"' : ''} ${P.done ? 'disabled' : ''}>${opt(x)}</button>`).join('')}</div>`;
-        if (P.done) body += `<div class="feedback ${P.right ? 'right' : 'wrong'}">${P.right ? '✓ ' : '✗ '}${heText(fbFor(P.pick))}`
-          + (P.right ? '' : `<p>✓ ${opt({ o: q.options[q.answer] })}: ${heText(fbFor(q.answer))}</p>`)
-          + (q.type === 'reply' ? `<p class="he-line">${HE(q.options[q.answer])}${sayBtn(q.audio)}</p>` : '')
-          + (he ? after : '') + (he || q.type === 'listen' ? `<p class="en">${esc(q.en ?? '')}</p>` : '') + '</div>';
+        body += `<div class="opts">${q.opts.map(x => `<button class="opt ${P.done ? (x.k === q.answer ? 'right' : x.k === P.pick ? 'wrong' : 'dim') : ''}" data-k="${x.k}" ${P.done ? 'disabled' : ''}>${opt(x)}</button>`).join('')}</div>`;
+        if (P.done) body += `<div class="feedback ${P.right ? 'right' : 'wrong'}">${P.right ? '✓ ' : '✗ '}${mixed(fbFor(P.pick))}`
+          + (P.right ? '' : `<p>✓ ${q.type === 'reply' ? '' : `${opt({ o: q.options[q.answer] })}: `}${mixed(fbFor(q.answer))}</p>`)
+          + (q.type === 'reply' ? `<p class="de-line">${DE(q.options[q.answer])}${sayBtn(q.audio)}</p>` : '')
+          + (german || q.type === 'listen' ? `<p class="en">${esc(q.en ?? '')}</p>` : '') + '</div>';
       }
       if (P.done) foot = `<button class="btn primary" id="next">${P.i + 1 < qs.length ? 'Next' : 'See results'}</button>`;
       $app.innerHTML = `<div class="viewer">${head}<main class="card practice-q" data-q="${q._i}">${body}</main><footer class="actions">${foot}</footer></div>`;
@@ -251,7 +265,7 @@ function practiceView(set) {
         $app.querySelectorAll('[data-in]').forEach(b => b.onclick = () => { const k = +b.dataset.in; q.placed.push(q.pool.find(x => x.k === k)); q.pool = q.pool.filter(x => x.k !== k); draw(); });
         $app.querySelectorAll('[data-out]').forEach(b => b.onclick = () => { const k = +b.dataset.out; q.pool.push(q.placed.find(x => x.k === k)); q.placed = q.placed.filter(x => x.k !== k); draw(); });
       }
-      $app.querySelector('#check')?.addEventListener('click', () => finish(q.placed.map(x => x.t).join(' ') === q.tiles.join(' ')));
+      $app.querySelector('#check')?.addEventListener('click', () => finish([q.tiles, ...(q.also ?? [])].some(o => o.join(' ') === q.placed.map(x => x.t).join(' '))));
       $app.querySelector('#next')?.addEventListener('click', () => { P.i++; P.done = false; scrollTo(0, 0); draw(); });
       bindAudio();
       if (q.type === 'listen' && !P.done) play(q.audio);
@@ -291,16 +305,16 @@ function tablesView() {
     <ul class="list">${TABLES.map((t, i) => tableRow(`#tables/${t.id}`, i + 1, t.title, t.about)).join('')}</ul>`;
 }
 function tableView(t) {
-  const cell = c => typeof c === 'string' ? `<td class="lab">${heText(c)}</td>`
-    : `<td>${c.en ? `<span class="who">${esc(c.en)}</span>` : ''}${hasClip(c.audio) ? `<button class="hear" data-audio="${esc(c.audio)}">${formHtml(c)}</button>` : formHtml(c)}</td>`;
-  const section = s => `<section class="ref"><h2>${esc(s.title)}</h2>${s.note ? `<p>${sanitize(s.note)}</p>` : ''}`
-    + `<table class="conj n${s.cols.length}">${s.cols.some(Boolean) ? `<thead><tr>${s.cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>` : ''}`
+  const cell = c => typeof c === 'string' ? `<td class="lab">${mixed(c)}</td>`
+    : `<td>${c.en ? `<span class="who">${mixed(c.en)}</span>` : ''}${hasClip(c.audio) ? `<button class="hear" data-audio="${esc(c.audio)}">${DE(c.de)}</button>` : DE(c.de)}</td>`;
+  const section = s => `<section class="ref"><h2>${mixed(s.title)}</h2>${s.note ? `<p>${mixed(s.note)}</p>` : ''}`
+    + `<table class="conj n${s.cols.length}" style="--c:${s.cols.length};--n:${longest(s.rows.flat().map(c => c.de ?? '').join(' ')).length}">${s.cols.some(Boolean) ? `<thead><tr>${s.cols.map(c => `<th>${mixed(c)}</th>`).join('')}</tr></thead>` : ''}`
     + `<tbody>${s.rows.map(r => `<tr>${r.map(cell).join('')}</tr>`).join('')}</tbody></table>`
-    + (s.examples ? `<ul class="examples">${s.examples.map(x => `<li><span class="ex-he">${HE(x.he)}${sayBtn(x.audio)}</span><span class="translit">${esc(x.translit)}</span><span class="ex-en">${esc(x.en ?? '')}</span></li>`).join('')}</ul>` : '')
+    + (s.examples ? `<ul class="examples">${s.examples.map(x => `<li><span class="ex-de">${DE(x.de)}${sayBtn(x.audio)}</span><span class="ex-en">${esc(x.en ?? '')}</span></li>`).join('')}</ul>` : '')
     + '</section>';
   $app.innerHTML = `
     <header class="bar"><a class="icon" href="${S.from ?? '#tables'}" aria-label="Back">‹</a><h1>${esc(t.title)}</h1></header>
-    <p class="note">Tap a Hebrew word to hear it.</p>${t.sections.map(section).join('')}`;
+    <p class="note">Tap a German word to hear it.</p>${t.sections.map(section).join('')}`;
   bindAudio();
 }
 
@@ -316,7 +330,7 @@ function render() {
   if (view === 'review' && S.decks.has(a)) return reviewView(S.decks.get(a));
   if (view === 'practice' && S.decks.has(a) && practiceOf(S.decks.get(a).cards[+b]).length) {
     const c = S.decks.get(a).cards[+b];
-    return practiceView({ questions: practiceOf(c), title: sanitize(c.f.Structure ?? ''), back: 'Back to the card' });
+    return practiceView({ questions: practiceOf(c), title: mixed(c.f.Structure), back: 'Back to the card' });
   }
   if (view === 'topics' && S.decks.has(a) && TOPICS[a]) return topicsView(S.decks.get(a));
   if (view === 'drill' && S.decks.has(a) && TOPICS[a]) return drillView(S.decks.get(a), b);
@@ -359,7 +373,7 @@ function deckView(d) {
       ${n ? `<a class="btn practice" href="#review/${d.id}">🔀 Random review · ${n} word${n === 1 ? '' : 's'}</a>` : ''}
       ${TOPICS[d.id] ? `<a class="btn practice" href="#topics/${d.id}">✏️ Practice</a>` : ''}
     </section>
-    <ul class="cards">${d.cards.map((c, i) => `<li><a href="#browse/${d.id}/${i}"><span class="dot ${state(c)}"></span><b>${heText(frontText(c))}</b>${c.f.POS ? `<i class="pos">${esc(plain(c.f.POS))}</i>` : ''}<span>${heText(backText(c))}</span></a></li>`).join('')}</ul>`;
+    <ul class="cards">${d.cards.map((c, i) => `<li><a href="#browse/${d.id}/${i}"><span class="dot ${state(c)}"></span><b>${frontHtml(c)}</b>${c.f.POS && !c.f.Article ? `<i class="pos">${esc(plain(c.f.POS))}</i>` : ''}<span>${esc(backText(c))}</span></a></li>`).join('')}</ul>`;
 }
 
 function studyView(scope) {
@@ -446,8 +460,8 @@ function menuView() {
   $app.innerHTML = `
     <header class="bar"><a class="icon" href="#" aria-label="Back">‹</a><h1>Settings</h1></header>
     <ul class="list menu">
-      ${toggle('niqqud', 'Show niqqud', `The vowel points: <span lang="he" dir="rtl">שָׁלוֹם</span> or <span lang="he" dir="rtl">שלום</span>`)}
-      ${toggle('translit', 'Show transliteration', 'Latin spelling with the stress marked: shalóm')}
+      ${toggle('colors', 'Gender colours', `<span lang="de">${artHtml('der', 'm.')}${artHtml('die', 'f.')}${artHtml('das', 'n.')}</span>in a colour each`)}
+      ${toggle('ipa', 'Show IPA', 'Phonetic spelling on words that break the spelling rules: [ʁɛstoˈʁɑ̃ː]')}
     </ul>
     <ul class="list menu">
       <li><label class="row-btn">Import an Anki deck (.apkg)<input type="file" id="file" hidden></label></li>
@@ -459,8 +473,8 @@ function menuView() {
     </ul>
     <p class="note">Current deck: ${esc(S.col.title)} (${count} cards). Progress is saved on this device only.</p>`;
   const $ = q => $app.querySelector(q);
-  $('#niqqud').onchange = e => setSetting('niqqud', e.target.checked);
-  $('#translit').onchange = e => setSetting('translit', e.target.checked);
+  $('#colors').onchange = e => setSetting('colors', e.target.checked);
+  $('#ipa').onchange = e => setSetting('ipa', e.target.checked);
   $('#file').onchange = async e => {
     const file = e.target.files[0];
     if (!file) return;
@@ -494,7 +508,7 @@ function menuView() {
 
 // ---------- start ----------
 (async () => {
-  setSetting('translit', SET.translit);
+  setSetting('colors', SET.colors);
   $app.innerHTML = '<div class="loading">Loading…</div>';
   try {
     const buf = await getImported();
@@ -508,8 +522,7 @@ function menuView() {
     return;
   }
   const list = url => fetch(url).then(r => r.ok ? r.json() : []).catch(() => []);
-  const [anim, audio, spell, topics, tables] = await Promise.all(['anim/index.json', 'audio/index.json', 'spelling.json', 'practice/vocab.json', 'tables.json'].map(list));
-  SPELL = spell;
+  const [anim, audio, topics, tables] = await Promise.all(['anim/index.json', 'audio/index.json', 'practice/vocab.json', 'tables.json'].map(list));
   TOPICS = topics;
   TABLES = tables;
   ANIM = new Set(anim);
