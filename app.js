@@ -460,7 +460,7 @@ function menuView() {
   $app.innerHTML = `
     <header class="bar"><a class="icon" href="#" aria-label="Back">‹</a><h1>Settings</h1></header>
     <ul class="list menu">
-      ${toggle('colors', 'Gender colours', `<span lang="de">${artHtml('der', 'm.')}${artHtml('die', 'f.')}${artHtml('das', 'n.')}</span>in a colour each`)}
+      ${toggle('colors', 'Gender colors', `<span lang="de">${artHtml('der', 'm.')}${artHtml('die', 'f.')}${artHtml('das', 'n.')}</span>in a color each`)}
       ${toggle('ipa', 'Show IPA', 'Phonetic spelling on words that break the spelling rules: [ʁɛstoˈʁɑ̃ː]')}
     </ul>
     <ul class="list menu">
